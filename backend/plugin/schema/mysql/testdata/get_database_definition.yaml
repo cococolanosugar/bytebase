@@ -475,7 +475,7 @@
       `product_id` int NOT NULL,
       `warehouse` varchar(50) NOT NULL,
       `quantity` int NOT NULL DEFAULT '0',
-      `last_updated` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      `last_updated` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (`id`),
       UNIQUE KEY `uk_product_warehouse` (`product_id`, `warehouse`),
       CONSTRAINT `inventory_ibfk_1` FOREIGN KEY (`product_id`) REFERENCES `products` (`id`)
@@ -711,7 +711,7 @@
       `order_id` int NOT NULL,
       `old_status` varchar(20) DEFAULT NULL,
       `new_status` varchar(20) DEFAULT NULL,
-      `changed_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+      `changed_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (`id`),
       KEY `order_id` (`order_id`),
       CONSTRAINT `order_history_ibfk_1` FOREIGN KEY (`order_id`) REFERENCES `orders` (`id`)
@@ -726,7 +726,7 @@
       `customer_name` varchar(100) NOT NULL,
       `total_amount` decimal(10,2) NOT NULL,
       `status` varchar(20) DEFAULT 'pending',
-      `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+      `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (`id`),
       UNIQUE KEY `order_number` (`order_number`)
     ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -857,7 +857,7 @@
       `id` int NOT NULL AUTO_INCREMENT,
       `account_number` varchar(20) NOT NULL,
       `balance` decimal(15,2) NOT NULL DEFAULT '0.00',
-      `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+      `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (`id`),
       UNIQUE KEY `account_number` (`account_number`)
     ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -1418,8 +1418,8 @@
     CREATE TABLE `user_sessions` (
       `session_id` varchar(64) NOT NULL,
       `user_id` int NOT NULL,
-      `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
-      `last_activity` timestamp DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
+      `last_activity` timestamp NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
       PRIMARY KEY (`session_id`)
     ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci
     /*!50100 PARTITION BY KEY (session_id)
@@ -1536,7 +1536,7 @@
       `stat_date` date NOT NULL,
       `total_orders` int DEFAULT '0',
       `total_revenue` decimal(15,2) DEFAULT '0.00',
-      `created_at` timestamp DEFAULT CURRENT_TIMESTAMP,
+      `created_at` timestamp NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (`id`),
       UNIQUE KEY `stat_date` (`stat_date`)
     ) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
