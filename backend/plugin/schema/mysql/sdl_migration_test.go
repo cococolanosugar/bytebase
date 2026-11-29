@@ -258,30 +258,37 @@ func TestLoadCatalogFallbackBareTimestamp(t *testing.T) {
 // TestSDLRejectsServersBelow80 pins that the declarative path refuses a MySQL server
 // older than 8.0 at both registered entry points, before it computes anything, and
 // that a version naming no major number is let through.
-func TestSDLRejectsServersBelow80(t *testing.T) {
+// TestSDLCoversServersBelow80 pins that the declarative path handles a MySQL server
+// older than 8.0 at all three registered entry points: the omni catalog canonicalizes
+// against the 5.7 stored form instead of refusing, so diffs, rollouts and drop advices
+// work — and a version naming no major number falls back to 8.0.
+func TestSDLCoversServersBelow80(t *testing.T) {
 	const table = "CREATE TABLE `t` (`id` int NOT NULL, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
 	const changed = "CREATE TABLE `t` (`id` int NOT NULL, `c` int, PRIMARY KEY (`id`)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n"
 	meta := metadataFromSDL(t, table)
 
 	for _, version := range []string{"5.7.44", "5.7", "5.6.51", "5.7.44-log", " 5.7.25 ", "5.7.mysql_aurora.2.11.2"} {
-		_, err := schema.DiffSDLMigration(storepb.Engine_MYSQL, table, changed, version)
-		require.ErrorContains(t, err, "requires MySQL 8.0 or later", "diff, version %q", version)
+		migration, err := schema.DiffSDLMigration(storepb.Engine_MYSQL, table, changed, version)
+		require.NoError(t, err, "diff, version %q", version)
+		require.Contains(t, migration, "ADD COLUMN `c`", "diff, version %q", version)
+		// 5.7's canonical form injects integer display widths.
+		require.Contains(t, migration, "`c` int(11)", "diff, version %q", version)
 
-		_, err = schema.SDLMigration(storepb.Engine_MYSQL, changed, meta, version)
-		require.ErrorContains(t, err, "requires MySQL 8.0 or later", "rollout, version %q", version)
+		sql, err := schema.SDLMigration(storepb.Engine_MYSQL, changed, meta, version)
+		require.NoError(t, err, "rollout, version %q", version)
+		require.Contains(t, sql, "ADD COLUMN `c`", "rollout, version %q", version)
 
 		advices, err := schema.SDLDropAdvices(storepb.Engine_MYSQL, changed, meta, version)
 		require.NoError(t, err, "drop advices, version %q", version)
-		require.Len(t, advices, 1, "drop advices, version %q", version)
-		require.Equal(t, storepb.Advice_ERROR, advices[0].Status)
-		require.Equal(t, code.Unsupported.Int32(), advices[0].Code)
-		require.Contains(t, advices[0].Content, "requires MySQL 8.0 or later")
+		require.Empty(t, advices, "drop advices, version %q", version)
 	}
 
 	for _, version := range []string{"8.0.32", "8.0", "8.4.0", "9.0.1", "8.0.mysql_aurora.3.05.2", "", "not-a-version"} {
 		migration, err := schema.DiffSDLMigration(storepb.Engine_MYSQL, table, changed, version)
 		require.NoError(t, err, "diff, version %q", version)
-		require.Contains(t, migration, "ADD COLUMN", "diff, version %q", version)
+		require.Contains(t, migration, "ADD COLUMN `c` int", "diff, version %q", version)
+		// 8.0's canonical form drops integer display widths.
+		require.NotContains(t, migration, "int(11)", "diff, version %q", version)
 
 		advices, err := schema.SDLDropAdvices(storepb.Engine_MYSQL, changed, meta, version)
 		require.NoError(t, err, "drop advices, version %q", version)

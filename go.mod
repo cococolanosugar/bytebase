@@ -350,3 +350,8 @@ require (
 )
 
 replace github.com/github/gh-ost => github.com/bytebase/gh-ost2 v1.1.7-0.20261102125703-6ff100bb26d5
+
+// HACK: the pinned omni retired MySQL 5.7 (omni af0b1d7f); this points at the
+// fork branch hack-mysql57-pin (tag v0.0.0-hack57) that restores it. Drop when
+// upstream re-adds 5.7 support.
+replace github.com/bytebase/omni => github.com/cococolanosugar/omni v0.0.0-hack57

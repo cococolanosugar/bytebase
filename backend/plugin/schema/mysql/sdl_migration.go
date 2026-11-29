@@ -73,68 +73,6 @@ func adjustPrologueError(err error) error {
 	return errors.New(msg)
 }
 
-// unsupportedSDLVersion returns why the declarative path refuses a MySQL server, ""
-// when it does not: a server older than 8.0 is refused. omni's catalog canonicalizes
-// only against the 8.0 stored form, and diffing an older server as 8.0 emits DDL the
-// SDL never asked for: a bare TIMESTAMP column loses its automatic default and update,
-// a charset-only column is given utf8mb4_0900_ai_ci, which 5.7 rejects, and several
-// unchanged definitions are re-emitted on every rollout. A version that names no
-// major number is accepted: callers without an instance pass "".
-func unsupportedSDLVersion(engineVersion string) string {
-	version := strings.TrimSpace(engineVersion)
-	major, _, _ := strings.Cut(version, ".")
-	if n, err := strconv.Atoi(major); err == nil && n < 8 {
-		return fmt.Sprintf("declarative schema change requires MySQL 8.0 or later, but this instance runs MySQL %s", version)
-	}
-	return ""
-}
-
-// loadCatalog parses a schema text and returns a catalog reflecting it. LoadSDL is the
-// canonical, dependency-aware path; every catalog canonicalizes against the one stored
-// form omni keeps (MySQL80). LoadSQL is tried only as a fallback for raw dumps containing non-SDL
-// statements (e.g. SET, SELECT, LOCK TABLES) that LoadSDL legitimately rejects; its
-// session defaults are already the 8.0 ones. When both fail, the LoadSDL error is
-// returned because it is far more diagnostic than LoadSQL's order-dependent failures.
-func loadCatalog(text string) (*catalog.Catalog, error) {
-	wrapped := withDatabaseContext(text)
-	c, sdlErr := catalog.LoadSDL(wrapped)
-	if sdlErr == nil {
-		return c, nil
-	}
-	if c, err := catalog.LoadSQL(wrapped); err == nil {
-		return c, nil
-	}
-	return nil, adjustPrologueError(sdlErr)
-}
-
-// buildMigrationPlan loads two schema texts into catalogs, diffs them, and returns the
-// migration plan. Returns nil if there are no changes.
-//
-// sessionCtx, when non-nil, carries the per-object session context (sql_mode/charset/
-// collation, and event time_zone) of the SOURCE schema. It is stamped onto the source
-// (from) catalog via ApplySessionContext AFTER load and BEFORE Diff — the source is where
-// the OLD/From objects live, and their original context is what a recreate must restore.
-// The context is deliberately not part of any object's declarative identity, so it never
-// causes a phantom diff; it is consumed only by the generator's recreate framing.
-func buildMigrationPlan(sourceText, targetText string, sessionCtx *schema.SDLSessionContextMap) (*catalog.MigrationPlan, error) {
-	from, err := loadCatalog(sourceText)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to load source schema")
-	}
-	if sessionCtx != nil {
-		from.ApplySessionContext(toCatalogSessionContextMap(sessionCtx))
-	}
-	to, err := loadCatalog(targetText)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to load target schema")
-	}
-	diff := catalog.Diff(from, to)
-	if diff.IsEmpty() {
-		return nil, nil
-	}
-	return catalog.GenerateMigration(from, to, diff), nil
-}
-
 // toCatalogSessionContextMap converts the engine-neutral schema.SDLSessionContextMap
 // (built by the generic SDL layer from synced metadata) into omni's
 // catalog.SessionContextMap. The two are field-for-field identical; this keeps the omni
@@ -164,8 +102,11 @@ func toCatalogSessionContextMap(m *schema.SDLSessionContextMap) catalog.SessionC
 }
 
 // mysqlDiffSDLMigrationWithContext is the registered SDL diff entry point: two schema
-// texts plus the target server version in, migration SQL out. A server older than
-// MySQL 8.0 is rejected (see unsupportedSDLVersion).
+// texts plus the target server version in, migration SQL out. engineVersion is the synced
+// database's version string (e.g. "5.7.25"), threaded by the release/DiffSchema paths
+// so the omni catalog selects the version-correct normalizer (a 5.7 database is
+// canonicalized as 5.7 — utf8mb4_general_ci default, integer display widths — instead
+// of the 8.0 stored form); an empty or unparseable value falls back to 8.0.
 //
 // sessionCtx carries the source schema's per-object session context so a routine/trigger/
 // event recreate is re-emitted under its ORIGINAL sql_mode/charset/collation (event
@@ -173,10 +114,7 @@ func toCatalogSessionContextMap(m *schema.SDLSessionContextMap) catalog.SessionC
 // synced metadata to source it from; only the live rollout (schema.SDLMigration) supplies
 // it.
 func mysqlDiffSDLMigrationWithContext(sourceSDL, targetSDL, engineVersion string, sessionCtx *schema.SDLSessionContextMap) (string, error) {
-	if reason := unsupportedSDLVersion(engineVersion); reason != "" {
-		return "", errors.New(reason)
-	}
-	plan, err := buildMigrationPlan(sourceSDL, targetSDL, sessionCtx)
+	plan, err := buildMigrationPlanWithVersion(sourceSDL, targetSDL, mysqlVersionFor(engineVersion), sessionCtx) // HACK(57)
 	if err != nil {
 		return "", err
 	}
@@ -194,29 +132,14 @@ func mysqlDiffSDLMigration(sourceSDL, targetSDL, engineVersion string) (string, 
 	return mysqlDiffSDLMigrationWithContext(sourceSDL, targetSDL, engineVersion, nil)
 }
 
-// mysqlSDLDropAdvices analyzes the SDL migration plan from the current (dumped)
-// schema to the user SDL and emits a WARNING advice for each destructive or
+// mysqlSDLDropAdvices analyzes the version-aware SDL migration plan from the current
+// (dumped) schema to the user SDL and emits a WARNING advice for each destructive or
 // in-place-replace operation, mirroring pg/sdl_migration.go's pgSDLDropAdvices.
-// A server older than MySQL 8.0 gets one ERROR advice instead: the release check
-// then reports what the rollout would fail on (see unsupportedSDLVersion).
+// engineVersion is threaded so the plan is built against the version-correct stored form
+// (a 5.7 schema is not phantom-diffed by the utf8mb4 default-collation gap), keeping the
+// drop set free of false positives.
 func mysqlSDLDropAdvices(userSDLText string, currentSchema *model.DatabaseMetadata, engineVersion string) ([]*storepb.Advice, error) {
-	if reason := unsupportedSDLVersion(engineVersion); reason != "" {
-		return []*storepb.Advice{{
-			Status:  storepb.Advice_ERROR,
-			Code:    code.Unsupported.Int32(),
-			Title:   "MySQL version not supported",
-			Content: reason,
-		}}, nil
-	}
-	sourceSDL, err := schema.MetadataToSDL(storepb.Engine_MYSQL, currentSchema)
-	if err != nil {
-		return nil, err
-	}
-	// Session context is intentionally not applied here: drop/replace classification
-	// depends only on the op TYPES (OpDrop*/OpCreate*), which are identical with or
-	// without the recreate framing. Applying context would only add SET wrappers to
-	// op.SQL, changing nothing the advice walker inspects.
-	plan, err := buildMigrationPlan(sourceSDL, userSDLText, nil)
+	plan, err := sdlDropAdvicesPlan(userSDLText, currentSchema, engineVersion) // HACK(57)
 	if err != nil {
 		return nil, err
 	}
